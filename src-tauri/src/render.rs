@@ -1,13 +1,16 @@
 //! Cell fitting and full-sheet composition: cover-fit cropping, frame-number
 //! labels, the memo header, JPEG encoding, and preview thumbnails.
 
+use ab_glyph::FontRef;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ExtendedColorType, Rgb, RgbImage};
 
 use crate::geometry::{FilmMode, HEADER_H, MARGIN, SHEET_HEIGHT, SHEET_WIDTH};
-use crate::text::{bold_font, draw_text, line_height, regular_font, text_width};
+use crate::text::{
+    ascent, bold_font, draw_text, line_height, regular_font, text_width, visual_v_bounds,
+};
 
 const OUTPUT_QUALITY: u8 = 92;
 const THUMB_QUALITY: u8 = 72;
@@ -15,6 +18,11 @@ const PREVIEW_QUALITY: u8 = 82;
 const PREVIEW_WIDTH: u32 = 1500; // on-screen preview; half the real sheet
 const LABEL_PX: f32 = 30.0;
 const MEMO_PX: f32 = 56.0;
+const MEMO_CAP_PX: f32 = 26.0; // the "NOTE" caption
+const MEMO_BOX_H: f32 = 96.0; // fixed field height
+const MEMO_PAD_X: f32 = 22.0; // inner left/right padding for the value
+const MEMO_BORDER: u32 = 3;
+const MEMO_INK: Rgb<u8> = Rgb([60, 60, 60]);
 
 /// Scale + center-crop (object-fit: cover) an image into a cell. The image is
 /// rotated 90° when its orientation does not match the cell's, so every frame
@@ -92,35 +100,84 @@ fn draw_memo(sheet: &mut RgbImage, memo: &str) {
     if memo.is_empty() {
         return;
     }
-    // Frame the memo in a bordered box (like a label stamp) rather than bare text.
+    // Fixed-size "NOTE" field: a frame of constant width (half the content
+    // area) and height, with the caption riding on the top border and the
+    // value clipped to fit and centered by its actual glyph extent.
     let font = regular_font();
-    let text_w = text_width(font, MEMO_PX, memo);
-    let text_h = line_height(font, MEMO_PX);
-    let pad_x = 28.0f32;
-    let pad_y = 18.0f32;
-    let box_w = text_w + pad_x * 2.0;
-    let box_h = text_h + pad_y * 2.0;
     let box_x = MARGIN as f32;
-    let box_y = MARGIN as f32 + (HEADER_H as f32 - box_h) / 2.0;
+    let box_y = MARGIN as f32 + (HEADER_H as f32 - MEMO_BOX_H) / 2.0;
+    let box_w = (SHEET_WIDTH - MARGIN * 2) as f32 / 2.0;
 
     draw_rect_border(
         sheet,
         box_x.round() as u32,
         box_y.round() as u32,
         box_w.round() as u32,
-        box_h.round() as u32,
-        3,
-        Rgb([60, 60, 60]),
+        MEMO_BOX_H.round() as u32,
+        MEMO_BORDER,
+        MEMO_INK,
     );
+
+    // Value: clipped to the inner width, left-aligned, optically centered.
+    let value = clip_to_width(font, MEMO_PX, memo, box_w - MEMO_PAD_X * 2.0);
+    let (vtop, vbot) = visual_v_bounds(font, MEMO_PX, &value);
+    let value_base = box_y + MEMO_BOX_H / 2.0 - (vtop + vbot) / 2.0;
     draw_text(
         sheet,
         font,
         MEMO_PX,
-        box_x + pad_x,
-        box_y + pad_y,
+        box_x + MEMO_PAD_X,
+        value_base - ascent(font, MEMO_PX),
         [30, 30, 30],
-        memo,
+        &value,
     );
+
+    // "NOTE" caption straddling the top border: white it out, then draw.
+    let cap = "NOTE";
+    let cap_w = text_width(font, MEMO_CAP_PX, cap);
+    let cap_x = box_x + 16.0;
+    let (ctop, cbot) = visual_v_bounds(font, MEMO_CAP_PX, cap);
+    let notch_x0 = (cap_x - 8.0).max(0.0).round() as u32;
+    let notch_x1 = ((cap_x + cap_w + 8.0).round() as u32).min(sheet.width());
+    let notch_y0 = (box_y + ctop - 2.0).max(0.0).round() as u32;
+    let notch_y1 = ((box_y + cbot + 4.0).round() as u32).min(sheet.height());
+    for yy in notch_y0..notch_y1 {
+        for xx in notch_x0..notch_x1 {
+            sheet.put_pixel(xx, yy, Rgb([255, 255, 255]));
+        }
+    }
+    let cap_base = box_y - (ctop + cbot) / 2.0;
+    draw_text(
+        sheet,
+        font,
+        MEMO_CAP_PX,
+        cap_x,
+        cap_base - ascent(font, MEMO_CAP_PX),
+        [60, 60, 60],
+        cap,
+    );
+}
+
+/// Truncate `text` (appending an ellipsis) so it renders no wider than `max_w`
+/// at `px`. Returns the text unchanged when it already fits.
+fn clip_to_width(font: &FontRef, px: f32, text: &str, max_w: f32) -> String {
+    if text_width(font, px, text) <= max_w {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let ell_w = text_width(font, px, ellipsis);
+    let mut out = String::new();
+    let mut w = 0.0;
+    for c in text.chars() {
+        let cw = text_width(font, px, c.encode_utf8(&mut [0u8; 4]));
+        if w + cw + ell_w > max_w {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    out.push_str(ellipsis);
+    out
 }
 
 /// Compose the full index sheet for `mode`. `images[i] == None` renders a gray
@@ -210,6 +267,20 @@ mod tests {
             }
         }
         count
+    }
+
+    #[test]
+    fn clip_to_width_truncates_with_ellipsis() {
+        let font = regular_font();
+        let text = "Kodak ProImage 100 Extra Long Roll Name";
+        let full = text_width(font, MEMO_PX, text);
+        // Fits: returned unchanged.
+        assert_eq!(clip_to_width(font, MEMO_PX, text, full + 10.0), text);
+        // Does not fit: shorter, ellipsized, and within the budget.
+        let clipped = clip_to_width(font, MEMO_PX, text, full / 2.0);
+        assert!(clipped.ends_with('…'));
+        assert!(clipped.chars().count() < text.chars().count());
+        assert!(text_width(font, MEMO_PX, &clipped) <= full / 2.0);
     }
 
     #[test]

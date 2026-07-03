@@ -36,6 +36,38 @@ pub(crate) fn line_height(font: &FontRef, px: f32) -> f32 {
     scaled.ascent() - scaled.descent()
 }
 
+/// Distance from the top of a line to the baseline at `px`.
+pub(crate) fn ascent(font: &FontRef, px: f32) -> f32 {
+    font.as_scaled(PxScale::from(px)).ascent()
+}
+
+/// Actual inked vertical extent of `text` at `px`, relative to the baseline
+/// (y = 0; `top` is negative, above the baseline). Unlike `line_height` this
+/// ignores the font's ascent/descent padding, so centering by the midpoint of
+/// this range balances the glyphs optically — CJK and Latin alike. Falls back
+/// to a nominal band when nothing is drawable (e.g. all spaces).
+pub(crate) fn visual_v_bounds(font: &FontRef, px: f32, text: &str) -> (f32, f32) {
+    let scaled = font.as_scaled(PxScale::from(px));
+    let mut caret = 0.0f32;
+    let mut top = f32::MAX;
+    let mut bottom = f32::MIN;
+    for c in text.chars() {
+        let gid = font.glyph_id(c);
+        let glyph = gid.with_scale_and_position(PxScale::from(px), point(caret, 0.0));
+        if let Some(outline) = font.outline_glyph(glyph) {
+            let b = outline.px_bounds();
+            top = top.min(b.min.y);
+            bottom = bottom.max(b.max.y);
+        }
+        caret += scaled.h_advance(gid);
+    }
+    if top > bottom {
+        (-px * 0.7, 0.0)
+    } else {
+        (top, bottom)
+    }
+}
+
 /// Draw `text` with its top-left at (`x`, `y_top`), alpha-blending each glyph's
 /// coverage over the existing pixels.
 pub(crate) fn draw_text(
