@@ -11,7 +11,8 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             commands::analyze_images,
-            commands::render_sheet
+            commands::render_sheet,
+            commands::preview_sheet
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

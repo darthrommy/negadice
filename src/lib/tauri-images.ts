@@ -80,3 +80,12 @@ export function renderSheet(
 ): Promise<string> {
   return invoke<string>("render_sheet", { paths, outDir, fileName, mode, memo });
 }
+
+/**
+ * Compose the real index sheet (same pipeline as `renderSheet`) but return a
+ * downscaled JPEG data URL instead of writing to disk — for the on-screen
+ * "final output" preview.
+ */
+export function previewSheet(paths: string[], mode: FilmModeValue, memo: string): Promise<string> {
+  return invoke<string>("preview_sheet", { paths, mode, memo });
+}

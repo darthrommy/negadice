@@ -11,6 +11,8 @@ use crate::text::{bold_font, draw_text, line_height, regular_font, text_width};
 
 const OUTPUT_QUALITY: u8 = 92;
 const THUMB_QUALITY: u8 = 72;
+const PREVIEW_QUALITY: u8 = 82;
+const PREVIEW_WIDTH: u32 = 1500; // on-screen preview; half the real sheet
 const LABEL_PX: f32 = 30.0;
 const MEMO_PX: f32 = 56.0;
 
@@ -178,6 +180,16 @@ pub(crate) fn make_thumb(img: DynamicImage, mode: FilmMode) -> Result<String, St
     Ok(format!("data:image/jpeg;base64,{b64}"))
 }
 
+/// Downscale a composed sheet and return it as a JPEG data URL for on-screen
+/// preview (the full-size sheet would be needlessly large to ship over IPC).
+pub(crate) fn make_preview(sheet: &RgbImage) -> Result<String, String> {
+    let ph = PREVIEW_WIDTH * SHEET_HEIGHT / SHEET_WIDTH;
+    let scaled = imageops::resize(sheet, PREVIEW_WIDTH, ph, FilterType::Triangle);
+    let bytes = encode_jpeg(&scaled, PREVIEW_QUALITY)?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:image/jpeg;base64,{b64}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,9 +216,21 @@ mod tests {
     fn rect_border_outlines_only() {
         let mut img = RgbImage::from_pixel(20, 20, Rgb([255, 255, 255]));
         draw_rect_border(&mut img, 2, 2, 10, 10, 2, Rgb([0, 0, 0]));
-        assert_eq!(*img.get_pixel(2, 2), Rgb([0, 0, 0]), "corner is on the border");
-        assert_eq!(*img.get_pixel(6, 6), Rgb([255, 255, 255]), "interior untouched");
-        assert_eq!(*img.get_pixel(0, 0), Rgb([255, 255, 255]), "outside untouched");
+        assert_eq!(
+            *img.get_pixel(2, 2),
+            Rgb([0, 0, 0]),
+            "corner is on the border"
+        );
+        assert_eq!(
+            *img.get_pixel(6, 6),
+            Rgb([255, 255, 255]),
+            "interior untouched"
+        );
+        assert_eq!(
+            *img.get_pixel(0, 0),
+            Rgb([255, 255, 255]),
+            "outside untouched"
+        );
     }
 
     #[test]
@@ -299,6 +323,23 @@ mod tests {
         let jpeg = encode_sheet(&sheet).unwrap();
         let decoded = image::load_from_memory(&jpeg).unwrap();
         assert_eq!(decoded.dimensions(), (SHEET_WIDTH, SHEET_HEIGHT));
+    }
+
+    #[test]
+    fn preview_is_a_downscaled_jpeg_data_url() {
+        let sheet = compose_sheet(
+            vec![Some(solid(400, 300, [80, 120, 160]))],
+            FilmMode::Full35,
+            "",
+        );
+        let url = make_preview(&sheet).unwrap();
+        assert!(url.starts_with("data:image/jpeg;base64,"));
+        let b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(decoded.dimensions(), (1500, 1050), "half-size preview");
     }
 
     #[test]

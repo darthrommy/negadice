@@ -20,8 +20,9 @@ Rust はモジュール分割してある：
 
 - `analyze_images(paths, mode, sort)` — 受理・（初回は自然順）ソート・容量で切り詰め・サムネ生成。`sort=false` は入力順維持（並べ替え後やモード切替時の再サムネ）。`{ frames, total, capacity }`。
 - `render_sheet(paths, outDir, fileName, mode, memo)` — デコード・合成・エンコード・保存。`<outDir>/<fileName>.jpg` を返す。
+- `preview_sheet(paths, mode, memo)` — `render_sheet` と同一パイプラインで合成し、保存せず縮小 JPEG の data URL を返す（画面上の最終出力プレビュー用）。デコード処理は `render_sheet` と共有（`decode_all`）。
 
-両コマンドは処理中に `progress` イベント（`{ phase, done, total }`）を発火する。
+各コマンドは処理中に `progress` イベント（`{ phase, done, total }`）を発火する。
 
 方針メモ：
 

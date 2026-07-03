@@ -103,6 +103,7 @@ export default function App() {
         <PreviewPane
           frames={frames}
           mode={mode}
+          memo={memo}
           isDraggingOver={isDraggingOver}
           onPickFiles={openFilePicker}
           onReorder={reorderFrames}

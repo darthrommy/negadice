@@ -13,7 +13,7 @@ use tauri::{Emitter, Window};
 
 use crate::geometry::FilmMode;
 use crate::naming::{build_output_path, file_name_of, is_accepted, natural_cmp};
-use crate::render::{compose_sheet, encode_sheet, make_thumb};
+use crate::render::{compose_sheet, encode_sheet, make_preview, make_thumb};
 
 #[derive(Serialize)]
 pub(crate) struct Frame {
@@ -52,6 +52,24 @@ fn thumb_for(path: &str, mode: FilmMode) -> Option<String> {
     let bytes = fs::read(path).ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
     make_thumb(img, mode).ok()
+}
+
+/// Decode every path in parallel (None for unreadable/undecodable files),
+/// emitting `decode` progress. Shared by render and preview.
+fn decode_all(window: &Window, paths: &[String]) -> Vec<Option<DynamicImage>> {
+    let total = paths.len();
+    let counter = AtomicUsize::new(0);
+    paths
+        .par_iter()
+        .map(|p| {
+            let decoded = fs::read(p)
+                .ok()
+                .and_then(|b| image::load_from_memory(&b).ok());
+            let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            emit_progress(window, "decode", done, total);
+            decoded
+        })
+        .collect()
 }
 
 /// Filter to supported images, order them (natural filename order on initial
@@ -117,19 +135,7 @@ pub(crate) async fn render_sheet(
     memo: String,
 ) -> Result<String, String> {
     let mode = FilmMode::parse(&mode)?;
-    let total = paths.len();
-    let counter = AtomicUsize::new(0);
-    let images: Vec<Option<DynamicImage>> = paths
-        .par_iter()
-        .map(|p| {
-            let decoded = fs::read(p)
-                .ok()
-                .and_then(|b| image::load_from_memory(&b).ok());
-            let done = counter.fetch_add(1, Ordering::SeqCst) + 1;
-            emit_progress(&window, "decode", done, total);
-            decoded
-        })
-        .collect();
+    let images = decode_all(&window, &paths);
 
     emit_progress(&window, "compose", 0, 1);
     let sheet = compose_sheet(images, mode, &memo);
@@ -142,4 +148,24 @@ pub(crate) async fn render_sheet(
     fs::write(&out_path, &jpeg).map_err(|e| e.to_string())?;
     emit_progress(&window, "done", 1, 1);
     Ok(out_path)
+}
+
+/// Compose the index sheet exactly as `render_sheet` would, but instead of
+/// writing to disk return a downscaled JPEG data URL for the on-screen "final
+/// output" preview. Emits the same `decode` / `compose` / `done` progress.
+#[tauri::command]
+pub(crate) async fn preview_sheet(
+    window: Window,
+    paths: Vec<String>,
+    mode: String,
+    memo: String,
+) -> Result<String, String> {
+    let mode = FilmMode::parse(&mode)?;
+    let images = decode_all(&window, &paths);
+
+    emit_progress(&window, "compose", 0, 1);
+    let sheet = compose_sheet(images, mode, &memo);
+    let url = make_preview(&sheet)?;
+    emit_progress(&window, "done", 1, 1);
+    Ok(url)
 }
