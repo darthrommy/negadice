@@ -1,98 +1,115 @@
-import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as dialogOpen } from "@tauri-apps/plugin-dialog";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast, Toaster } from "sonner";
 
 import { AppSidebar } from "@/components/app/app-sidebar";
 import { PreviewPane } from "@/components/app/preview-pane";
 import { useFileDropzone } from "@/hooks/use-file-dropzone";
 import { useImageFiles } from "@/hooks/use-image-files";
-import { generateIndexSheet, canvasToBlob, MAX_FRAMES } from "@/lib/canvas";
-import { buildOutputJpegPath, sanitizeOutputFileName } from "@/lib/output";
+import { type FilmModeValue, type Progress, renderSheet } from "@/lib/tauri-images";
 
 export default function App() {
-  const { images, fileInputRef, openFilePicker, handleFileInput, handleFiles, clearImages } =
-    useImageFiles();
-
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [mode, setMode] = useState<FilmModeValue>("35mm");
+  const [memo, setMemo] = useState("");
   const [outputFileName, setOutputFileName] = useState("index_sheet");
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
 
-  const { isDraggingOver, dropzoneRef } = useFileDropzone({
-    onFilesDropped: handleFiles,
-  });
+  const {
+    frames,
+    isAnalyzing,
+    openFilePicker,
+    handlePaths,
+    reanalyzeForMode,
+    reorderFrames,
+    clearImages,
+  } = useImageFiles(mode);
+
+  const { isDraggingOver } = useFileDropzone({ onPathsDropped: handlePaths });
+
+  // Progress events from Rust (analyze / decode / compose / done).
+  useEffect(() => {
+    const unlisten = listen<Progress>("progress", (event) => {
+      setProgress(event.payload.phase === "done" ? null : event.payload);
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const handleModeChange = useCallback(
+    (next: FilmModeValue) => {
+      setMode(next);
+      void reanalyzeForMode(next);
+    },
+    [reanalyzeForMode],
+  );
 
   const handleExport = useCallback(async () => {
-    if (images.length === 0) {
+    if (frames.length === 0) {
       toast.error("書き出す画像がありません");
       return;
     }
 
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const outDir = await dialogOpen({
+      directory: true,
+      multiple: false,
+      title: "保存先フォルダを選択",
+    });
+    if (!outDir) return;
 
     setIsGenerating(true);
     try {
-      await generateIndexSheet(images, canvas);
-      const blob = await canvasToBlob(canvas);
-
-      const folderPath = await dialogOpen({
-        directory: true,
-        multiple: false,
-        title: "保存先フォルダを選択",
-      });
-
-      if (!folderPath) {
-        setIsGenerating(false);
-        return;
-      }
-
-      const arrayBuffer = await blob.arrayBuffer();
-      const uint8Array = Array.from(new Uint8Array(arrayBuffer));
-
-      const safeFileName = sanitizeOutputFileName(outputFileName);
-      const filePath = buildOutputJpegPath(folderPath, safeFileName);
-
-      await invoke("save_jpeg", { path: filePath, data: uint8Array });
-
+      await renderSheet(
+        frames.map((f) => f.path),
+        outDir,
+        outputFileName,
+        mode,
+        memo,
+      );
       toast.success("書き出しが完了しました");
-
       clearImages();
-
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-      }
+      setMemo("");
     } catch (err) {
       console.error(err);
       toast.error(`書き出しに失敗しました: ${String(err)}`);
     } finally {
       setIsGenerating(false);
+      setProgress(null);
     }
-  }, [images, outputFileName, clearImages]);
+  }, [frames, outputFileName, mode, memo, clearImages]);
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#1a1a1a] text-white">
       <Toaster position="bottom-right" theme="dark" />
 
       <AppSidebar
-        imagesCount={images.length}
-        maxFrames={MAX_FRAMES}
+        imagesCount={frames.length}
+        mode={mode}
+        onModeChange={handleModeChange}
+        memo={memo}
+        onMemoChange={setMemo}
         outputFileName={outputFileName}
         onOutputFileNameChange={setOutputFileName}
-        fileInputRef={fileInputRef}
-        onFileInputChange={handleFileInput}
-        onPickFiles={openFilePicker}
+        onPickFiles={() => void openFilePicker()}
         onExport={() => void handleExport()}
-        canExport={!isGenerating && images.length > 0}
+        canExport={!isGenerating && !isAnalyzing && frames.length > 0}
         isGenerating={isGenerating}
+        isAnalyzing={isAnalyzing}
       />
 
-      <main ref={dropzoneRef} className="flex flex-1 flex-col overflow-hidden">
-        <PreviewPane images={images} isDraggingOver={isDraggingOver} onPickFiles={openFilePicker} />
+      <main className="flex flex-1 flex-col overflow-hidden">
+        <PreviewPane
+          frames={frames}
+          mode={mode}
+          memo={memo}
+          isDraggingOver={isDraggingOver}
+          onPickFiles={openFilePicker}
+          onReorder={reorderFrames}
+          progress={progress}
+        />
       </main>
-
-      <canvas ref={canvasRef} className="hidden" />
     </div>
   );
 }
