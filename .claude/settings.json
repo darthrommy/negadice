@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=$(jq -r '.tool_input.file_path // empty'); case \"$f\" in *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs) pnpm fmt && pnpm lint ;; *.rs) ( cd src-tauri && cargo fmt ) ;; esac 2>/dev/null || true",
+            "statusMessage": "Formatting & linting..."
+          }
+        ]
+      }
+    ]
+  }
+}

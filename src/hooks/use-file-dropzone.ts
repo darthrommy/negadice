@@ -1,100 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useEffect, useState } from "react";
 
 interface UseFileDropzoneOptions {
-  onFilesDropped: (files: FileList) => void | Promise<void>;
+  onPathsDropped: (paths: string[]) => void | Promise<void>;
 }
 
-export function useFileDropzone({ onFilesDropped }: UseFileDropzoneOptions) {
+// With `dragDropEnabled: true` the OS drag-and-drop is captured by Tauri and
+// surfaced (with real filesystem paths) through the webview drag-drop event,
+// so we no longer rely on the browser's HTML5 DnD / File objects.
+export function useFileDropzone({ onPathsDropped }: UseFileDropzoneOptions) {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
-  const dropzoneRef = useRef<HTMLElement | null>(null);
-  const dragDepthRef = useRef(0);
-
-  const resetDraggingState = useCallback(() => {
-    dragDepthRef.current = 0;
-    setIsDraggingOver(false);
-  }, []);
 
   useEffect(() => {
-    const dropzone = dropzoneRef.current;
-    if (!dropzone) return;
+    let unlisten: (() => void) | undefined;
 
-    const handleDragEnter = (event: DragEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      dragDepthRef.current += 1;
-      setIsDraggingOver(true);
-    };
-
-    const handleDragOver = (event: DragEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      if (event.dataTransfer) {
-        event.dataTransfer.dropEffect = "copy";
-      }
-      setIsDraggingOver(true);
-    };
-
-    const handleDragLeave = (event: DragEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-      if (dragDepthRef.current === 0) {
-        setIsDraggingOver(false);
-      }
-    };
-
-    const handleDrop = (event: DragEvent) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const files = event.dataTransfer?.files;
-      resetDraggingState();
-
-      if (files && files.length > 0) {
-        void onFilesDropped(files);
-      }
-    };
-
-    dropzone.addEventListener("dragenter", handleDragEnter);
-    dropzone.addEventListener("dragover", handleDragOver);
-    dropzone.addEventListener("dragleave", handleDragLeave);
-    dropzone.addEventListener("drop", handleDrop);
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type === "enter" || event.payload.type === "over") {
+          setIsDraggingOver(true);
+        } else if (event.payload.type === "leave") {
+          setIsDraggingOver(false);
+        } else if (event.payload.type === "drop") {
+          setIsDraggingOver(false);
+          if (event.payload.paths.length > 0) {
+            void onPathsDropped(event.payload.paths);
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
 
     return () => {
-      dropzone.removeEventListener("dragenter", handleDragEnter);
-      dropzone.removeEventListener("dragover", handleDragOver);
-      dropzone.removeEventListener("dragleave", handleDragLeave);
-      dropzone.removeEventListener("drop", handleDrop);
+      unlisten?.();
     };
-  }, [onFilesDropped, resetDraggingState]);
+  }, [onPathsDropped]);
 
-  useEffect(() => {
-    const preventBrowserDrop = (event: DragEvent) => {
-      event.preventDefault();
-    };
-
-    const handleWindowDragEnd = () => {
-      resetDraggingState();
-    };
-
-    window.addEventListener("dragover", preventBrowserDrop);
-    window.addEventListener("drop", preventBrowserDrop);
-    window.addEventListener("drop", handleWindowDragEnd);
-    window.addEventListener("dragend", handleWindowDragEnd);
-
-    return () => {
-      window.removeEventListener("dragover", preventBrowserDrop);
-      window.removeEventListener("drop", preventBrowserDrop);
-      window.removeEventListener("drop", handleWindowDragEnd);
-      window.removeEventListener("dragend", handleWindowDragEnd);
-    };
-  }, [resetDraggingState]);
-
-  return {
-    dropzoneRef,
-    isDraggingOver,
-  };
+  return { isDraggingOver };
 }
